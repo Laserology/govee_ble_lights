@@ -204,6 +204,11 @@ async def run_fade(
     (which stretched animation cadence). Deadline pacing keeps BLE write
     latency from accumulating.
 
+    Interpolated frames are quantized to integer RGB channels, so a small
+    color delta repeats the same frame many times. Frames identical to the
+    previously sent one are skipped: they cost BLE writes (one per distinct
+    color) for no visible change.
+
     Args:
         start: Starting per-segment colors.
         target: Target per-segment colors (same length as start).
@@ -219,18 +224,25 @@ async def run_fade(
 
     begin = time.monotonic()
     last_write = 0.0
+    # The start state is already on the strip, so an interpolated frame that
+    # rounds back to it (or to the previous frame) need not be sent.
+    last_frame = start
     while is_current():
         elapsed = time.monotonic() - begin
         # Reserve one frame's write time so the exact target lands by ``fade``.
         if elapsed + last_write >= fade:
-            await send_frame(target)
+            if target != last_frame:
+                await send_frame(target)
             break
         fraction = elapsed / fade
         # The start state is already on the strip; don't re-write it.
         if fraction > 0:
-            write_start = time.monotonic()
-            await send_frame(interpolate_segments(start, target, fraction))
-            last_write = time.monotonic() - write_start
+            frame = interpolate_segments(start, target, fraction)
+            if frame != last_frame:
+                write_start = time.monotonic()
+                await send_frame(frame)
+                last_write = time.monotonic() - write_start
+                last_frame = frame
         await asyncio.sleep(
             min(interval, max(0.0, fade - (time.monotonic() - begin)))
         )
