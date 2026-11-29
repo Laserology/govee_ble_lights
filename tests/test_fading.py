@@ -72,6 +72,22 @@ class TestFadePacing(unittest.IsolatedAsyncioTestCase):
         first = writer.frames[0]
         self.assertLess(_distance(first, START), _distance(first, TARGET))
 
+    async def test_quantized_fade_skips_duplicate_frames(self):
+        # A tiny channel delta rounds to only a few distinct states. Frames
+        # identical to the previous one must not be resent at the fade rate.
+        writer = Writer(0.0)
+        start = [[255, 0, 0]] * 12
+        target = [[255, 2, 0]] * 12
+
+        await run_fade(start, target, 0.5, INTERVAL, writer.write, lambda: True)
+
+        for previous, current in zip(writer.frames, writer.frames[1:]):
+            self.assertNotEqual(previous, current)
+        # Far fewer frames than the ~fade / interval slots would send.
+        self.assertLess(len(writer.frames), 10)
+        # The exact target still lands.
+        self.assertEqual(writer.frames[-1], target)
+
     async def test_aborts_when_superseded(self):
         calls = 0
         writer = Writer(0.0)

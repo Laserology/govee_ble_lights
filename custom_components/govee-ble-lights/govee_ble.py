@@ -12,6 +12,7 @@ from enum import IntEnum
 import asyncio
 import logging
 import time
+
 from weakref import WeakKeyDictionary
 
 import bleak_retry_connector as brc
@@ -68,9 +69,11 @@ class GoveeBLE:
     def _transport_for(client: BleakClient) -> dict:
         """Return the per-client lock + last-write-time dict (created lazily)."""
         transport = _client_transport.get(client)
+
         if transport is None:
             transport = {"lock": asyncio.Lock(), "last_write": 0.0}
             _client_transport[client] = transport
+
         return transport
 
     @staticmethod
@@ -78,6 +81,7 @@ class GoveeBLE:
         """True when nothing was written recently, so a ping is worthwhile.
         Skip pings during fades/animations - the link is obviously alive."""
         transport = GoveeBLE._transport_for(client)
+
         return (
             time.monotonic() - transport["last_write"]
             >= GoveeBLE.BLE_KEEPALIVE_INTERVAL
