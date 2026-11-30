@@ -32,7 +32,13 @@ A clear and concise description of what the bug is.
 
 ## Debug log
 
-<!-- To enable debug logs check this https://www.home-assistant.io/components/logger/ -->
+<!-- How to grab logs from the UI:
+1. Settings -> Devices & Services -> Ultimate Govee BLE Lights -> ⋮(top right) -> Enable debug logging.
+2. Reproduce the problem (toggle the light, change the color, select an effect, ...).
+3. Settings -> Devices & Services -> Ultimate Govee BLE Lights -> The device in question -> ⋮ -> Download diagnostics
+4. Share the downloaded file (Make sure it doesn't have anything sensitive).
+
+-->
 
 ```text
 

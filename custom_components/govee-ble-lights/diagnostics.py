@@ -14,6 +14,14 @@ from . import models
 from .const import DOMAIN
 
 
+def _entity_for(hub) -> Any | None:
+    """Return the light entity held weakly by *hub*, or None."""
+    ref = getattr(hub, "light", None)
+    if ref is None:
+        return None
+    return ref() if callable(ref) else ref
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
@@ -23,19 +31,24 @@ async def async_get_config_entry_diagnostics(
         return {"error": "integration not set up"}
 
     model = entry.data.get("model", "unknown")
+    entity = _entity_for(hub)
 
-    # The light entity tags itself with govee_model; collect its live state.
-    light_state = next(
-        (
-            state.as_dict()
-            for state in hass.states.async_all()
-            if state.attributes.get("govee_model") == model
-        ),
-        None,
-    )
+    # Prefer the live entity: it is exact even when several devices share model IDs.
+    if entity is not None:
+        light_data: Any = entity.diagnostics()
+    else:
+        light_data = next(
+            (
+                state.as_dict()
+                for state in hass.states.async_all()
+                if state.attributes.get("govee_model") == model
+            ),
+            None,
+        )
 
     return {
-        "address": hub.address,
+        # Redacted so the payload can be pasted into a public issue.
+        "address": "<redacted>",
         "model": {
             "id": model,
             "segmented": models.is_segmented_model(model),
@@ -43,5 +56,5 @@ async def async_get_config_entry_diagnostics(
             "percent_brightness": models.uses_percent_brightness(model),
             "bundled": model in models.get_available_models(),
         },
-        "light": light_state,
+        "light": light_data,
     }

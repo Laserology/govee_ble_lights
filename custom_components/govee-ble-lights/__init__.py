@@ -20,6 +20,9 @@ class Hub:
 
     def __init__(self, address: str) -> None:
         self.address = address
+        # Weak reference to the light entity, set by the light platform so
+        # diagnostics can read its live internal state. None until set.
+        self.light = None
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

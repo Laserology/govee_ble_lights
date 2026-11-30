@@ -8,6 +8,7 @@ see models.py.
 Reference: https://github.com/egold555/Govee-Reverse-Engineering/blob/master/Products/H6127.md
 """
 
+from collections import deque
 from enum import IntEnum
 import asyncio
 import logging
@@ -64,17 +65,52 @@ class GoveeBLE:
     BLE_KEEPALIVE_INTERVAL = 1.0  # Seconds between keepalive packets
     BLE_HANDLE_RETRY = 3  # Number of connection retry attempts
     BLE_CONNECT_TIMEOUT = 10.0  # Cap on one connect(); a hung connect wedges the write lock
+    # How many recent BLE events (tx/rx/reconnect) to retain for diagnostics.
+    EVENT_LOG_SIZE = 128
 
     @staticmethod
     def _transport_for(client: BleakClient) -> dict:
-        """Return the per-client lock + last-write-time dict (created lazily)."""
+        """Return the per-client lock, last-write-time and event log (created
+        lazily)."""
         transport = _client_transport.get(client)
 
         if transport is None:
-            transport = {"lock": asyncio.Lock(), "last_write": 0.0}
+            transport = {
+                "lock": asyncio.Lock(),
+                "last_write": 0.0,
+                "events": deque(maxlen=GoveeBLE.EVENT_LOG_SIZE),
+            }
             _client_transport[client] = transport
 
         return transport
+
+    @staticmethod
+    def _record(client: BleakClient, event: str, **fields) -> None:
+        """Append one entry to the client's bounded recent-event log."""
+        if client is None:
+            return
+        try:
+            events = GoveeBLE._transport_for(client)["events"]
+        except TypeError:
+            # Client is not weak-referenceable (e.g. a plain stub).
+            return
+        events.append({"t": round(time.time(), 3), "event": event, **fields})
+
+    @staticmethod
+    def recent_events(client: BleakClient) -> list[dict]:
+        """Return the recent BLE event log (oldest first) for diagnostics."""
+        if client is None:
+            return []
+        return list(GoveeBLE._transport_for(client)["events"])
+
+    @staticmethod
+    def record_rx(client: BleakClient, frame) -> None:
+        """Log (debug) and record one received notification frame."""
+        if client is None:
+            return
+        frame = bytes(frame)
+        _LOGGER.debug("Received frame: %s", frame.hex())
+        GoveeBLE._record(client, "rx", frame=frame.hex())
 
     @staticmethod
     def keepalive_due(client: BleakClient) -> bool:
@@ -226,6 +262,11 @@ class GoveeBLE:
             if retry >= GoveeBLE.BLE_HANDLE_RETRY:
                 raise TimeoutError
 
+            _LOGGER.debug(
+                "Reconnecting %s before write (attempt %d)",
+                getattr(client, "address", "device"),
+                retry + 1,
+            )
             await asyncio.wait_for(client.connect(), GoveeBLE.BLE_CONNECT_TIMEOUT)
             reconnected = True
             retry += 1
@@ -234,18 +275,31 @@ class GoveeBLE:
             # Reconnecting drops GATT subscriptions; the keepalive loop restores
             # them via its reconnect callback.
             GoveeBLE._transport_for(client)["resubscribe"] = True
+            GoveeBLE._record(client, "reconnected")
 
         if log_frame:
             _LOGGER.debug("Writing frame: %s", bytes(frame).hex())
 
         write_begin = time.monotonic()
-        # False = write-without-response (no GATT round trip to wait for)
-        await client.write_gatt_char(
-            GoveeBLE.BLE_UUID_CONTROL_CHARACTERISTIC, frame, False
-        )
+        try:
+            # False = write-without-response (no GATT round trip to wait for)
+            await client.write_gatt_char(
+                GoveeBLE.BLE_UUID_CONTROL_CHARACTERISTIC, frame, False
+            )
+        except Exception as err:
+            _LOGGER.debug("Write frame failed: %s", err)
+            GoveeBLE._record(
+                client, "tx_error", frame=bytes(frame).hex(), error=str(err)
+            )
+            raise
+
+        duration_ms = (time.monotonic() - write_begin) * 1000
         transport = GoveeBLE._transport_for(client)
         transport["last_write"] = time.monotonic()
-        transport["last_write_ms"] = (time.monotonic() - write_begin) * 1000
+        transport["last_write_ms"] = duration_ms
+        GoveeBLE._record(
+            client, "tx", frame=bytes(frame).hex(), ms=round(duration_ms, 1)
+        )
 
     @staticmethod
     def last_write_ms(client: BleakClient) -> float | None:
@@ -273,12 +327,20 @@ class GoveeBLE:
 
             try:
                 if not client.is_connected:
+                    _LOGGER.debug(
+                        "Device %s disconnected; reconnecting",
+                        getattr(client, "address", "device"),
+                    )
                     await asyncio.wait_for(
                         client.connect(), GoveeBLE.BLE_CONNECT_TIMEOUT
+                    )
+                    _LOGGER.debug(
+                        "Reconnected %s", getattr(client, "address", "device")
                     )
                     # GATT subscriptions are lost on disconnect; restore them
                     # when the link comes back.
                     GoveeBLE._transport_for(client)["resubscribe"] = True
+                    GoveeBLE._record(client, "reconnected")
 
                 # A write may have reconnected the link itself; re-subscribe
                 # whenever it came back, whoever restored it.
@@ -297,8 +359,10 @@ class GoveeBLE:
                     continue
 
                 await GoveeBLE.send_keepalive_packet(client)
-            except Exception:
-                # Transient failures must not kill the loop.
+            except Exception as err:
+                # Transient failures must not kill the loop, but surface them so
+                # unstable connections show up in debug logs.
+                _LOGGER.debug("Keepalive loop error: %s", err)
                 continue
 
     @staticmethod

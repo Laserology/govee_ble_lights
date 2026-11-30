@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 import asyncio
 import logging
+import weakref
 import time
 
 from homeassistant.components import bluetooth
@@ -45,9 +46,8 @@ from . import Hub
 
 _LOGGER = logging.getLogger(__name__)
 
-# Seconds between software-fade frames. Firmware has no native fading, so
-# color changes are interpolated and re-sent at this rate. 30 fps keeps the
-# BLE write load reasonable (a multi-color frame sends one write per color).
+# Seconds between software-fade frames. No firmware fade available.
+# 30 fps keeps the BLE write load reasonable.
 _FADE_INTERVAL = 1 / 30
 
 
@@ -74,7 +74,10 @@ async def async_setup_entry(
         ble_device = bluetooth.async_ble_device_from_address(
             hass, hub.address.upper(), False
         )
-        async_add_entities([GoveeBluetoothLight(hub, ble_device, config_entry)])
+        entity = GoveeBluetoothLight(hub, ble_device, config_entry)
+        # Expose the entity to diagnostics (weakly, so nothing is retained).
+        hub.light = weakref.ref(entity)
+        async_add_entities([entity])
 
 
 class GoveeBluetoothLight(LightEntity):
@@ -225,6 +228,37 @@ class GoveeBluetoothLight(LightEntity):
         except Exception:
             return None
         return info.rssi if info is not None else None
+
+    def diagnostics(self) -> dict[str, Any]:
+        """Snapshot of internal state plus the recent BLE trace.
+
+        Consumed by the Download diagnostics button.
+        """
+        segment_state = self._segment_state
+        return {
+            "model": self._model,
+            "segmented": self._is_segmented,
+            "percent_brightness": self._use_percent,
+            "state": self._state,
+            "brightness": self._brightness,
+            "rgb_color": (
+                list(self._rgb_color) if self._rgb_color is not None else None
+            ),
+            "segment_count": None if segment_state is None else len(segment_state),
+            "segment_sample": segment_state[0] if segment_state else None,
+            "current_effect": self._current_effect,
+            "effect_before_off": self._effect_before_off,
+            "notifications_active": self._notifications_active,
+            "connected": bool(
+                self._client is not None and self._client.is_connected
+            ),
+            "last_write_ms": (
+                GoveeBLE.last_write_ms(self._client)
+                if self._client is not None
+                else None
+            ),
+            "recent_ble_events": GoveeBLE.recent_events(self._client),
+        }
 
     async def async_turn_on(self, **kwargs) -> None:
         """
@@ -688,7 +722,9 @@ class GoveeBluetoothLight(LightEntity):
 
     async def _handle_notification(self, sender, data):
         """Dispatch a received BLE notification to _process_notification."""
-        self.hass.async_create_task(self._process_notification(bytes(data)))
+        frame = bytes(data)
+        GoveeBLE.record_rx(self._client, frame)
+        self.hass.async_create_task(self._process_notification(frame))
 
     async def _process_notification(self, frame: bytes) -> None:
         """
