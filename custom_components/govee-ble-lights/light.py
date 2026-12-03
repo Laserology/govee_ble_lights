@@ -40,6 +40,7 @@ from .models import (
     get_model_effects,
     get_segment_count,
     is_segmented_model,
+    uses_0x0b_segments,
     uses_percent_brightness,
 )
 from . import Hub
@@ -440,7 +441,10 @@ class GoveeBluetoothLight(LightEntity):
         if self._is_segmented:
             packets = [
                 GoveeBLE.build_segment_packet(
-                    write["color"], write["mask_lo"], write["mask_hi"]
+                    write["color"],
+                    write["mask_lo"],
+                    write["mask_hi"],
+                    uses_0x0b_segments(self._model),
                 )
                 for write in writes
             ]
