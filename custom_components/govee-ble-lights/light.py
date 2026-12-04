@@ -40,6 +40,7 @@ from .models import (
     get_model_effects,
     get_segment_count,
     is_segmented_model,
+    uses_legacy_segments,
     uses_percent_brightness,
 )
 from . import Hub
@@ -295,6 +296,10 @@ class GoveeBluetoothLight(LightEntity):
         )
         self._state = True
 
+        # Powering on: fade in straight to the requested brightness.
+        if was_off and ATTR_BRIGHTNESS in kwargs:
+            self._brightness = kwargs[ATTR_BRIGHTNESS]
+
         # Handle effect setting
         if ATTR_EFFECT in kwargs:
             effect = kwargs.get(ATTR_EFFECT)
@@ -322,21 +327,40 @@ class GoveeBluetoothLight(LightEntity):
                     sorted(self._effects),
                 )
 
-        # Handle brightness setting
+        # Handle brightness setting (ramped when already on)
         if ATTR_BRIGHTNESS in kwargs:
-            self._brightness = kwargs.get(ATTR_BRIGHTNESS, 255)
+            end = kwargs.get(ATTR_BRIGHTNESS, 255)
+            begin = self._brightness
+            duration = transition if transition is not None else get_default_fade()
+            steps = 1 if was_off else max(1, int(duration / 0.2))
+            my_serial = self._op_serial
 
-            # Some models expect a percentage (0-100) instead of a raw byte.
-            if self._use_percent:
-                brightness = round(self._brightness * 100 / 255)
-            else:
-                brightness = self._brightness
+            for step in range(1, steps + 1):
+                # A newer turn_on/turn_off interrupts the ramp.
+                if self._op_serial != my_serial:
+                    return
+                self._brightness = round(begin + (end - begin) * step / steps)
 
-            await GoveeBLE.send_single_packet(
-                self._client,
-                GoveeBLE.LEDCommand.BRIGHTNESS,
-                [brightness],
-            )
+                # Some models expect a percentage (0-100) instead of a raw byte.
+                if self._use_percent:
+                    brightness = round(self._brightness * 100 / 255)
+                else:
+                    brightness = self._brightness
+
+                await GoveeBLE.send_single_packet(
+                    self._client,
+                    GoveeBLE.LEDCommand.BRIGHTNESS,
+                    [brightness],
+                )
+
+                # Redraw now, needed for static effects
+                if self._current_effect != EFFECT_OFF and self._segment_state:
+                    await self._async_send_writes(
+                        self._writes_for_target(self._segment_state)
+                    )
+
+                if step < steps:
+                    await asyncio.sleep(duration / steps)
 
         # Handle RGB color setting
         if ATTR_RGB_COLOR in kwargs:
@@ -438,9 +462,18 @@ class GoveeBluetoothLight(LightEntity):
         """Send computed writes to the device as one atomic frame (no other
         traffic can interleave between the packets)."""
         if self._is_segmented:
+            if self._current_effect != EFFECT_OFF and uses_legacy_segments(self._model):
+                level = self._brightness / 255
+                writes = [
+                    {**w, "color": [round(c * level) for c in w["color"]]}
+                    for w in writes
+                ]
             packets = [
                 GoveeBLE.build_segment_packet(
-                    write["color"], write["mask_lo"], write["mask_hi"]
+                    write["color"],
+                    write["mask_lo"],
+                    write["mask_hi"],
+                    uses_legacy_segments(self._model),
                 )
                 for write in writes
             ]
@@ -501,6 +534,22 @@ class GoveeBluetoothLight(LightEntity):
             lambda: self._render_epoch == my_epoch,
         )
 
+    async def _async_soft_ramp(
+        self, frame: list[list[int]], duration: float, up: bool
+    ) -> None:
+        """Fade an effect frame in or out with few, evenly spaced writes."""
+        my_serial = self._op_serial
+        steps = max(1, int(duration / 0.1))
+        for step in range(0, steps + 1):
+            # A newer turn_on/turn_off interrupts the ramp.
+            if self._op_serial != my_serial:
+                return
+            level = step / steps if up else 1 - step / steps
+            scaled = [[round(c * level) for c in color] for color in frame]
+            await self._async_send_writes(self._writes_for_target(scaled))
+            if step < steps:
+                await asyncio.sleep(duration / steps)
+
     async def _async_apply_effect(
         self,
         name: str,
@@ -543,7 +592,14 @@ class GoveeBluetoothLight(LightEntity):
         # and before spawning the loop - HA's eager task factory runs its
         # first check at task creation.
         self._current_effect = name
-        await self._async_render_target(target, fade, start_from_black=start_from_black)
+        if start_from_black and fade > 0:
+            self._render_epoch += 1
+            await self._async_soft_ramp(target, fade, up=True)
+            self._segment_state = target
+        else:
+            await self._async_render_target(
+                target, fade, start_from_black=start_from_black
+            )
 
         # Superseded during the fade: revert unless a newer request claimed it.
         if self._op_serial != my_op_serial:
@@ -700,6 +756,13 @@ class GoveeBluetoothLight(LightEntity):
                 prev_state = [color]
 
         fade_off = transition if transition is not None else get_fade_off()
+        # Invalidate any render still in flight.
+        self._render_epoch += 1
+        # Effects use their own lighter fade-out instead of the 30 fps one.
+        if self._effect_before_off is not None:
+            if prev_state is not None and fade_off > 0:
+                await self._async_soft_ramp(prev_state, fade_off, up=False)
+            fade_off = 0
         if prev_state is not None and fade_off > 0:
             black = [[0, 0, 0]] * len(prev_state)
             await self._async_render_target(black, fade_off)
@@ -711,10 +774,16 @@ class GoveeBluetoothLight(LightEntity):
         if prev_state is not None and fade_off > 0:
             self._segment_state = prev_state
 
-        # Send power-off command
-        await GoveeBLE.send_single_packet(
-            self._client, GoveeBLE.LEDCommand.POWER, [0x0]  # 0x00 = off
-        )
+        # Let queued segment writes drain, then send power-off twice (writes
+        # have no response, so a single one can be lost).
+        for _ in range(2):
+            await asyncio.sleep(0.5)
+            # A turn-on during the pause wins.
+            if self._op_serial != my_op_serial:
+                return
+            await GoveeBLE.send_single_packet(
+                self._client, GoveeBLE.LEDCommand.POWER, [0x0]  # 0x00 = off
+            )
 
         self._current_effect = EFFECT_OFF
         self._state = False
