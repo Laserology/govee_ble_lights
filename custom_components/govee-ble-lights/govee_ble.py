@@ -174,10 +174,10 @@ class GoveeBLE:
         return frame + bytes([GoveeBLE.sign_payload(frame)])
 
     @staticmethod
-    def build_segment_packet(color, mask_lo, mask_hi, use_0x0b=False) -> bytes:
+    def build_segment_packet(color, mask_lo, mask_hi, use_legacy_segment=False) -> bytes:
         """Build the packet painting the given segment mask with one color."""
         red, green, blue = color
-        if use_0x0b:
+        if use_legacy_segment:
             return GoveeBLE.build_packet(
                 GoveeBLE.LEDFrameType.COMMAND,
                 GoveeBLE.LEDCommand.COLOR,

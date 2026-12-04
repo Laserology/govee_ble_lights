@@ -40,7 +40,7 @@ from .models import (
     get_model_effects,
     get_segment_count,
     is_segmented_model,
-    uses_0x0b_segments,
+    uses_legacy_segments,
     uses_percent_brightness,
 )
 from . import Hub
@@ -444,7 +444,7 @@ class GoveeBluetoothLight(LightEntity):
                     write["color"],
                     write["mask_lo"],
                     write["mask_hi"],
-                    uses_0x0b_segments(self._model),
+                    uses_legacy_segments(self._model),
                 )
                 for write in writes
             ]
