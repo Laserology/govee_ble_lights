@@ -152,7 +152,7 @@ def uses_percent_brightness(model: str) -> bool:
     return bool(_model_config(model).get("brightness_percent", False))
 
 
-def uses_0x0b_segments(model: str) -> bool:
+def uses_legacy_segments(model: str) -> bool:
     """Return True when *model* paints segments with the 0x0B color mode."""
     return _model_config(model).get("segment_command") == "0x0b"
 

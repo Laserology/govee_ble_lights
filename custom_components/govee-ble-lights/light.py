@@ -40,7 +40,7 @@ from .models import (
     get_model_effects,
     get_segment_count,
     is_segmented_model,
-    uses_0x0b_segments,
+    uses_legacy_segments,
     uses_percent_brightness,
 )
 from . import Hub
@@ -462,7 +462,7 @@ class GoveeBluetoothLight(LightEntity):
         """Send computed writes to the device as one atomic frame (no other
         traffic can interleave between the packets)."""
         if self._is_segmented:
-            if self._current_effect != EFFECT_OFF and uses_0x0b_segments(self._model):
+            if self._current_effect != EFFECT_OFF and uses_legacy_segments(self._model):
                 level = self._brightness / 255
                 writes = [
                     {**w, "color": [round(c * level) for c in w["color"]]}
@@ -473,7 +473,7 @@ class GoveeBluetoothLight(LightEntity):
                     write["color"],
                     write["mask_lo"],
                     write["mask_hi"],
-                    uses_0x0b_segments(self._model),
+                    uses_legacy_segments(self._model),
                 )
                 for write in writes
             ]
