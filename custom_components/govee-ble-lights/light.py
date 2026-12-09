@@ -38,6 +38,7 @@ from .models import (
     get_fade_off,
     get_fade_on,
     get_model_effects,
+    get_segment_command,
     get_segment_count,
     is_segmented_model,
     uses_percent_brightness,
@@ -102,6 +103,7 @@ class GoveeBluetoothLight(LightEntity):
         self._model = config_entry.data["model"]
         self._is_segmented = is_segmented_model(self._model)
         self._use_percent = uses_percent_brightness(self._model)
+        self._segment_command = get_segment_command(self._model)
         self._ble_device = ble_device
         self._brightness = 255
         self._state = False
@@ -440,7 +442,10 @@ class GoveeBluetoothLight(LightEntity):
         if self._is_segmented:
             packets = [
                 GoveeBLE.build_segment_packet(
-                    write["color"], write["mask_lo"], write["mask_hi"]
+                    write["color"],
+                    write["mask_lo"],
+                    write["mask_hi"],
+                    self._segment_command,
                 )
                 for write in writes
             ]
