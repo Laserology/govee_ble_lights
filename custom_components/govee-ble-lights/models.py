@@ -32,6 +32,8 @@ Per-model options:
   for segmented models). Defaults to :data:`DEFAULT_SEGMENT_COUNT`.
 - ``brightness_percent``: device expects brightness as a percentage (0-100)
   instead of a raw byte (0-255).
+- ``segment_command``: optional hex command byte override (e.g. ``"0x0b"``)
+  for segmented models that cannot use the default ``0x15`` segment mode.
 - ``effects``: extra effect definitions for this model (added on top of the
   shared effects).
 - ``effects_file``: path, relative to the component directory, of a file
@@ -152,9 +154,12 @@ def uses_percent_brightness(model: str) -> bool:
     return bool(_model_config(model).get("brightness_percent", False))
 
 
-def uses_legacy_segments(model: str) -> bool:
-    """Return True when *model* paints segments with the 0x0B color mode."""
-    return _model_config(model).get("segment_command") == "0x0b"
+def get_segment_command(model: str) -> int | None:
+    """Return the per-model segment command byte from ``config.json``, if any."""
+    cmd = _model_config(model).get("segment_command")
+    if cmd is None:
+        return None
+    return int(cmd, 0) if isinstance(cmd, str) else int(cmd)
 
 
 def get_segment_count(model: str) -> int:
