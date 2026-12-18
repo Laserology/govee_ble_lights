@@ -71,6 +71,17 @@ class TestSegmentPacket(unittest.TestCase):
         self.assertEqual(packet[12], 0x0F)  # mask_lo (segments 1-8)
         self.assertEqual(packet[13], 0x00)  # mask_hi (segments 9-15)
 
+    def test_custom_segment_packet_layout(self):
+        packet = GoveeBLE.build_segment_packet((10, 20, 30), 0x0F, 0x00, 0x0B)
+        self.assertEqual(len(packet), 20)
+        self.assertTrue(GoveeBLE.verify_frame(packet))
+        self.assertEqual(packet[0], 0x33)
+        self.assertEqual(packet[1], 0x05)  # COLOR command
+        self.assertEqual(packet[2], 0x0B)  # per-model segment command byte from config.json
+        self.assertEqual(packet[3:6], bytes([10, 20, 30]))
+        self.assertEqual(packet[6], 0x0F)  # mask_lo (segments 1-8)
+        self.assertEqual(packet[7], 0x00)  # mask_hi (segments 9-15)
+
     def test_color_packet_layout(self):
         packet = GoveeBLE.build_color_packet(10, 20, 30)
         self.assertEqual(packet[0], 0x33)

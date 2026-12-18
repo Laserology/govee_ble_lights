@@ -36,6 +36,12 @@ class TestModelFlags(unittest.TestCase):
         self.assertEqual(models.get_segment_count("H617C"), 15)
         self.assertEqual(models.get_segment_count("NOPE"), 15)
 
+    def test_segment_command_from_config(self):
+        # H6127 declares segment_command "0x0b" in config.json.
+        self.assertEqual(models.get_segment_command("H6127"), 0x0B)
+        self.assertIsNone(models.get_segment_command("H617C"))
+        self.assertIsNone(models.get_segment_command("NOPE"))
+
 
 class TestEffects(unittest.TestCase):
     def test_shared_effects_exist(self):
